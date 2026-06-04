@@ -1,14 +1,15 @@
 # Endowment Guarantee Monte Carlo
 
-This project reproduces the Monte Carlo valuation setup from Huang, Forsyth,
-and Vetzal, "Valuing Guarantees on Spending Funded by Endowments." It starts
-with the risk-neutral Monte Carlo implementation, not the PIDE.
+This project reproduces the Section 5 numerical examples from Huang, Forsyth,
+and Vetzal, "Valuing Guarantees on Spending Funded by Endowments." The base
+engine is annual exact-step Monte Carlo, with a small optimal-switching helper
+for the Figure 5.4-style comparison.
 
 ## Main quantities
 
-- `S` is endowment capital. In the base case it follows annual exact GBM steps
-  under the risk-neutral drift `r`.
-- `R` is the reserve fund. The base case invests it at the risk-free rate.
+- `S` is endowment capital. It follows annual exact GBM or jump-diffusion steps.
+- `R` is the reserve fund. It can be invested at the risk-free rate or in the
+  same risky asset as `S`.
 - `E_i` is the promised annual spending cash flow at time `t_i`.
 - `D_i` is the actual spending-rule disbursement capacity funded by real gains
   and then reserve.
@@ -24,16 +25,20 @@ guarantee_value = -mean(PV guarantee losses)
 The positive number `liability_pv` is the beneficiary-side present value of
 guarantee payments.
 
-## Risk-neutral Monte Carlo
+## Monte Carlo model
 
-This is a no-arbitrage valuation calculation, not a real-world forecast. Under
-the base-case risk-neutral measure, endowment capital evolves as:
+The base no-arbitrage calculation uses the risk-neutral measure. Under the
+GBM base case, endowment capital evolves as:
 
 ```text
 S_next = S_current * exp((r - 0.5 * sigma^2) * dt + sigma * sqrt(dt) * Z)
 ```
 
 The resulting discounted guarantee losses are averaged across simulated paths.
+For the expected-value figures, paths use the real-world drift
+`xi = r + lambda_R * sigma` and the cash flows are still discounted at `r`.
+Jump-diffusion paths use the Merton jump adjustment
+`r - lambda * (E[eta - 1])`, with `eta` lognormally distributed.
 
 ## Run
 
@@ -47,10 +52,31 @@ Useful options:
 ```bash
 python run_reproduction.py --paths 25000 --s0 100 --sigma 0.10 --table
 python run_reproduction.py --paths 25000 --plot
+python run_reproduction.py --figure 5.2 --paths 25000
+python run_reproduction.py --figure all --paths 1000000
 pytest
 ```
 
-The plot command saves `figures/figure_5_1_mc.png`.
+The plot commands save figures under `figures/`.
+
+## Section 5 figures
+
+- `--figure 5.1`: base case, `sigma = 0.0, 0.10, 0.30`.
+- `--figure 5.2`: reserve invested risk-free versus in the risky asset.
+- `--figure 5.3`: reserve cap `Cr = 0.0, 0.15, 0.30`.
+- `--figure 5.4`: optimal one-time switch comparison, saved as
+  `figures/figure_5_4_pide.png`.
+- `--figure 5.5`: jump diffusion with `lambda = 0.10, mu = -0.90,
+  gamma = 0.45`, plus base and `sigma = 0.2811` comparisons.
+- `--figure 5.6`: no spending when the endowment is underwater.
+- `--figure 5.7`: initial reserve allocations of `0%`, `10%`, and `20%`.
+- `--figure 5.8`: one sample path with `S0 = 200`.
+- `--figure 5.9`: preserving versus not preserving capital year by year.
+- `--figure 5.10`: expected value under the real-world measure with
+  `lambda_R = 0.30`.
+
+The default is intentionally high precision (`1,000,000` paths). Use
+`--paths 25000` while developing or checking that the pipeline works.
 
 ## Validation targets
 

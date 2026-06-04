@@ -6,7 +6,7 @@ import argparse
 from math import exp
 
 from endow_mc.params import ModelParams
-from endow_mc.plots import generate_figure_5_1_mc
+from endow_mc.plots import FIGURE_GENERATORS, generate_figures
 from endow_mc.simulation import simulate_guarantee_value
 
 
@@ -27,15 +27,23 @@ def print_result(label: str, result) -> None:
     print(f"  standard_error:    {result.standard_error: .6f}")
     print(f"  standard_deviation:{result.standard_deviation: .6f}")
     print(f"  loss_cvar_95:      {result.cvar_95: .6f}")
+    if result.terminal_capital_mean is not None:
+        print(f"  terminal_cap_mean: {result.terminal_capital_mean: .6f}")
+        print(f"  terminal_cap_std:  {result.terminal_capital_std: .6f}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--paths", type=int, default=25_000)
+    parser.add_argument("--paths", type=int, default=1_000_000)
     parser.add_argument("--s0", type=float, default=100.0)
     parser.add_argument("--sigma", type=float, default=0.10)
     parser.add_argument("--seed", type=int, default=12345)
     parser.add_argument("--plot", action="store_true", help="Generate figures/figure_5_1_mc.png")
+    parser.add_argument(
+        "--figure",
+        choices=["all", *FIGURE_GENERATORS.keys()],
+        help="Generate one Section 5 figure, e.g. 5.2, or all figures.",
+    )
     parser.add_argument(
         "--table",
         action="store_true",
@@ -80,10 +88,12 @@ def main() -> None:
                 f"{table_result.cvar_95:.6f}"
             )
 
-    if args.plot:
-        output = generate_figure_5_1_mc(seed=args.seed)
+    figure = args.figure or ("5.1" if args.plot else None)
+    if figure:
+        outputs = generate_figures(figure=figure, paths=args.paths, seed=args.seed)
         print()
-        print(f"Saved plot: {output}")
+        for output in outputs:
+            print(f"Saved plot: {output}")
 
 
 if __name__ == "__main__":

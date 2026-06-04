@@ -36,11 +36,14 @@ def apply_spending_rule(
     reserve_cap_rate: float,
     inflation_rate: float,
     dt: float,
+    policy: str = "preserve_capital",
 ) -> SpendingRuleResult:
     """Apply the paper's annual spending rule to one path and period."""
 
     if min(s_begin, s_pre, r_pre, expense) < 0:
         raise ValueError("Capital, reserve, and expense inputs must be non-negative.")
+    if policy not in {"preserve_capital", "no_preserve_capital", "no_spend_underwater"}:
+        raise ValueError("Unknown spending policy.")
 
     s_target = s_begin * exp(inflation_rate * dt)
     reserve_cap = reserve_cap_rate * s_begin
@@ -50,8 +53,21 @@ def apply_spending_rule(
     r_work = r_pre
     real_gain = s_pre - s_target
 
+    if policy == "no_spend_underwater" and real_gain < 0.0:
+        return SpendingRuleResult(
+            s_after=s_work,
+            r_after=r_work,
+            disbursement=0.0,
+            guarantee_cashflow=expense,
+            real_gain_after_top_up=0.0,
+            reserve_used_for_top_up=0.0,
+            reserve_used_for_spending=0.0,
+            reserve_deposit=0.0,
+            capital_deposit=0.0,
+        )
+
     reserve_used_for_top_up = 0.0
-    if real_gain < 0.0:
+    if policy == "preserve_capital" and real_gain < 0.0:
         top_up = min(-real_gain, r_work)
         s_work += top_up
         r_work -= top_up

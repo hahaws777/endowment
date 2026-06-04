@@ -1,4 +1,4 @@
-"""Vectorized risk-neutral Monte Carlo simulation for the guarantee."""
+"""Vectorized Monte Carlo simulation for the endowment guarantee."""
 
 from __future__ import annotations
 
@@ -19,6 +19,23 @@ class SimulationResult:
     standard_deviation: float
     cvar_95: float
     losses: np.ndarray
+    terminal_capital_mean: float | None = None
+    terminal_capital_std: float | None = None
+    terminal_capitals: np.ndarray | None = None
+
+
+@dataclass(frozen=True)
+class PathTrace:
+    """One simulated path, useful for reproducing Figure 5.8-style diagnostics."""
+
+    time: np.ndarray
+    s_pre: np.ndarray
+    s_target: np.ndarray
+    s_after: np.ndarray
+    reserve_pre: np.ndarray
+    reserve_after: np.ndarray
+    guarantee_cashflow: np.ndarray
+    expense: np.ndarray
 
 
 def _annual_expense(params: ModelParams, step: int) -> float:
@@ -26,6 +43,96 @@ def _annual_expense(params: ModelParams, step: int) -> float:
 
     t_i = step * params.dt
     return params.e0_rate * np.exp(params.academic_inflation_rate * t_i) * params.dt
+
+
+def _replace_params(params: ModelParams, **overrides) -> ModelParams:
+    values = {**params.__dict__, **overrides}
+    return ModelParams(**values)
+
+
+def _asset_return_multipliers(
+    *,
+    rng: np.random.Generator,
+    n: int,
+    params: ModelParams,
+) -> np.ndarray:
+    """Generate exact one-period risky return multipliers."""
+
+    drift = (params.path_drift - 0.5 * params.sigma**2) * params.dt
+    vol = params.sigma * np.sqrt(params.dt)
+    if params.sigma == 0.0:
+        multipliers = np.full(n, np.exp(params.path_drift * params.dt), dtype=np.float64)
+    else:
+        multipliers = np.exp(drift + vol * rng.standard_normal(n))
+
+    if params.jump_lambda > 0.0:
+        counts = rng.poisson(params.jump_lambda * params.dt, size=n)
+        has_jump = counts > 0
+        if np.any(has_jump):
+            jump_log = (
+                counts[has_jump] * params.jump_mu
+                + np.sqrt(counts[has_jump]) * params.jump_gamma * rng.standard_normal(np.sum(has_jump))
+            )
+            multipliers[has_jump] *= np.exp(jump_log)
+    return multipliers
+
+
+def _apply_spending_rule_vectorized(
+    *,
+    s_begin: np.ndarray,
+    s_pre: np.ndarray,
+    reserve_pre: np.ndarray,
+    expense: float,
+    params: ModelParams,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized form of the annual spending rule."""
+
+    s_target = s_begin * np.exp(params.inflation_rate * params.dt)
+    reserve_cap = params.reserve_cap_rate * s_begin
+    max_disbursement = params.fsp_rate * params.dt * s_begin
+
+    s_work = s_pre.copy()
+    r_work = reserve_pre.copy()
+
+    if params.spending_policy == "no_spend_underwater":
+        underwater = s_pre < s_target
+    else:
+        underwater = np.zeros_like(s_pre, dtype=bool)
+
+    if params.spending_policy == "preserve_capital":
+        shortfall = np.maximum(s_target - s_pre, 0.0)
+        top_up = np.minimum(shortfall, r_work)
+        s_work = s_work + top_up
+        r_work = r_work - top_up
+
+    real_gain = np.maximum(s_work - s_target, 0.0)
+    from_gain = np.minimum(real_gain, max_disbursement)
+    from_reserve = np.minimum(r_work, np.maximum(max_disbursement - from_gain, 0.0))
+    disbursement = from_gain + from_reserve
+    guarantee_cashflow = np.maximum(expense - disbursement, 0.0)
+
+    if np.any(underwater):
+        from_gain = np.where(underwater, 0.0, from_gain)
+        from_reserve = np.where(underwater, 0.0, from_reserve)
+        disbursement = np.where(underwater, 0.0, disbursement)
+        guarantee_cashflow = np.where(underwater, expense, guarantee_cashflow)
+
+    s_work = s_work - from_gain
+    r_work = r_work - from_reserve
+
+    excess_disbursement = np.maximum(disbursement - expense, 0.0)
+    reserve_room = np.maximum(reserve_cap - r_work, 0.0)
+    reserve_deposit = np.minimum(reserve_room, excess_disbursement)
+    r_work = r_work + reserve_deposit
+    s_work = s_work + (excess_disbursement - reserve_deposit)
+
+    remaining_real_return = np.maximum(s_work - s_target, 0.0)
+    reserve_room = np.maximum(reserve_cap - r_work, 0.0)
+    reserve_deposit = np.minimum(reserve_room, remaining_real_return)
+    s_work = s_work - reserve_deposit
+    r_work = r_work + reserve_deposit
+
+    return s_work, r_work, guarantee_cashflow
 
 
 def simulate_losses(
@@ -39,79 +146,75 @@ def simulate_losses(
 ) -> np.ndarray:
     """Simulate present-value guarantee losses path by path."""
 
+    losses, _ = simulate_loss_and_terminal_capital(
+        s0=s0,
+        paths=paths,
+        params=params,
+        sigma=sigma,
+        seed=seed,
+        batch_size=batch_size,
+    )
+    return losses
+
+
+def simulate_loss_and_terminal_capital(
+    *,
+    s0: float,
+    paths: int,
+    params: ModelParams | None = None,
+    sigma: float | None = None,
+    initial_reserve_fraction: float = 0.0,
+    seed: int | None = 12345,
+    batch_size: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Simulate present-value guarantee losses and terminal capital."""
+
     if paths <= 0:
         raise ValueError("paths must be positive.")
     if s0 < 0:
         raise ValueError("s0 must be non-negative.")
+    if not 0.0 <= initial_reserve_fraction <= 1.0:
+        raise ValueError("initial_reserve_fraction must be between 0 and 1.")
 
     base = params or ModelParams()
     if sigma is not None:
-        base = ModelParams(**{**base.__dict__, "sigma": sigma})
-    if base.jump_lambda != 0.0:
-        raise NotImplementedError("The first implementation covers the lambda=0 GBM base case.")
-    if base.reserve_investment != "risk_free":
-        raise NotImplementedError("Only risk_free reserve investment is implemented.")
+        base = _replace_params(base, sigma=sigma)
+    base.validate()
 
     batch_size = batch_size or min(paths, 100_000)
     rng = np.random.default_rng(seed)
     losses = np.empty(paths, dtype=np.float64)
-
-    drift = (base.r - 0.5 * base.sigma**2) * base.dt
-    vol = base.sigma * np.sqrt(base.dt)
+    terminal_capitals = np.empty(paths, dtype=np.float64)
     reserve_growth = np.exp(base.r * base.dt)
 
     out = 0
     while out < paths:
         n = min(batch_size, paths - out)
-        s_begin = np.full(n, s0, dtype=np.float64)
-        s = np.full(n, s0, dtype=np.float64)
-        reserve = np.full(n, base.r0, dtype=np.float64)
+        reserve0 = s0 * initial_reserve_fraction + base.r0
+        capital0 = s0 * (1.0 - initial_reserve_fraction)
+        s_begin = np.full(n, capital0, dtype=np.float64)
+        s = np.full(n, capital0, dtype=np.float64)
+        reserve = np.full(n, reserve0, dtype=np.float64)
         pv_loss = np.zeros(n, dtype=np.float64)
 
         for step in range(1, base.n_steps + 1):
             t_i = step * base.dt
-            if base.sigma == 0.0:
-                s_pre = s * np.exp(base.r * base.dt)
-            else:
-                z = rng.standard_normal(n)
-                s_pre = s * np.exp(drift + vol * z)
+            risky_multiplier = _asset_return_multipliers(rng=rng, n=n, params=base)
+            s_pre = s * risky_multiplier
 
-            reserve_pre = reserve * reserve_growth
-            s_target = s_begin * np.exp(base.inflation_rate * base.dt)
-            reserve_cap = base.reserve_cap_rate * s_begin
-            max_disbursement = base.fsp_rate * base.dt * s_begin
+            if base.reserve_investment == "risky":
+                reserve_pre = reserve * risky_multiplier
+            else:
+                reserve_pre = reserve * reserve_growth
             expense = _annual_expense(base, step)
 
-            # 1. Preserve real capital.
-            shortfall = np.maximum(s_target - s_pre, 0.0)
-            top_up = np.minimum(shortfall, reserve_pre)
-            s_work = s_pre + top_up
-            r_work = reserve_pre - top_up
-
-            # 2. Compute disbursement capacity D_i. Real gain funds D_i first,
-            # reserve second. D_i may exceed the promised cash flow E_i.
-            real_gain = np.maximum(s_work - s_target, 0.0)
-            from_gain = np.minimum(real_gain, max_disbursement)
-            from_reserve = np.minimum(r_work, max_disbursement - from_gain)
-            disbursement = from_gain + from_reserve
-            guarantee_cashflow = np.maximum(expense - disbursement, 0.0)
-
-            s_work = s_work - from_gain
-            r_work = r_work - from_reserve
-
-            # 3. Retain excess D_i over E_i, reserve first and then capital.
-            excess_disbursement = np.maximum(disbursement - expense, 0.0)
-            reserve_room = np.maximum(reserve_cap - r_work, 0.0)
-            reserve_deposit = np.minimum(reserve_room, excess_disbursement)
-            r_work = r_work + reserve_deposit
-            s_work = s_work + (excess_disbursement - reserve_deposit)
-
-            # 4. Retain real return above the spending cap, again reserve first.
-            remaining_real_return = np.maximum(s_work - s_target, 0.0)
-            reserve_room = np.maximum(reserve_cap - r_work, 0.0)
-            reserve_deposit = np.minimum(reserve_room, remaining_real_return)
-            s_work = s_work - reserve_deposit
-            r_work = r_work + reserve_deposit
+            s_work, r_work, guarantee_cashflow = _apply_spending_rule_vectorized(
+                s_begin=s_begin,
+                s_pre=s_pre,
+                reserve_pre=reserve_pre,
+                expense=expense,
+                params=base,
+            )
 
             pv_loss += np.exp(-base.r * t_i) * guarantee_cashflow
             s_begin = s_work
@@ -119,12 +222,16 @@ def simulate_losses(
             reserve = r_work
 
         losses[out : out + n] = pv_loss
+        terminal_capitals[out : out + n] = s
         out += n
 
-    return losses
+    return losses, terminal_capitals
 
 
-def summarize_losses(losses: np.ndarray) -> SimulationResult:
+def summarize_losses(
+    losses: np.ndarray,
+    terminal_capitals: np.ndarray | None = None,
+) -> SimulationResult:
     """Convert path losses into the guarantor-perspective value and risk stats."""
 
     liability_pv = float(np.mean(losses))
@@ -139,6 +246,15 @@ def summarize_losses(losses: np.ndarray) -> SimulationResult:
         standard_deviation=standard_deviation,
         cvar_95=cvar_95,
         losses=losses,
+        terminal_capital_mean=(
+            float(np.mean(terminal_capitals)) if terminal_capitals is not None else None
+        ),
+        terminal_capital_std=(
+            float(np.std(terminal_capitals, ddof=1))
+            if terminal_capitals is not None and terminal_capitals.size > 1
+            else None
+        ),
+        terminal_capitals=terminal_capitals,
     )
 
 
@@ -148,17 +264,86 @@ def simulate_guarantee_value(
     paths: int,
     params: ModelParams | None = None,
     sigma: float | None = None,
+    initial_reserve_fraction: float = 0.0,
     seed: int | None = 12345,
     batch_size: int | None = None,
 ) -> SimulationResult:
     """Run Monte Carlo and return valuation summary statistics."""
 
-    losses = simulate_losses(
+    losses, terminal_capitals = simulate_loss_and_terminal_capital(
         s0=s0,
         paths=paths,
         params=params,
         sigma=sigma,
+        initial_reserve_fraction=initial_reserve_fraction,
         seed=seed,
         batch_size=batch_size,
     )
-    return summarize_losses(losses)
+    return summarize_losses(losses, terminal_capitals)
+
+
+def simulate_path_trace(
+    *,
+    s0: float,
+    params: ModelParams | None = None,
+    seed: int | None = 12345,
+) -> PathTrace:
+    """Generate a single path trace for diagnostic figures."""
+
+    base = params or ModelParams()
+    base.validate()
+    rng = np.random.default_rng(seed)
+    reserve_growth = np.exp(base.r * base.dt)
+    s_begin = np.array([s0], dtype=np.float64)
+    s = np.array([s0], dtype=np.float64)
+    reserve = np.array([base.r0], dtype=np.float64)
+
+    time = []
+    s_pre_values = []
+    s_target_values = []
+    s_after_values = []
+    reserve_pre_values = []
+    reserve_after_values = []
+    guarantee_values = []
+    expense_values = []
+
+    for step in range(1, base.n_steps + 1):
+        risky_multiplier = _asset_return_multipliers(rng=rng, n=1, params=base)
+        s_pre = s * risky_multiplier
+        if base.reserve_investment == "risky":
+            reserve_pre = reserve * risky_multiplier
+        else:
+            reserve_pre = reserve * reserve_growth
+        expense = _annual_expense(base, step)
+        s_target = s_begin * np.exp(base.inflation_rate * base.dt)
+        s_after, reserve_after, guarantee = _apply_spending_rule_vectorized(
+            s_begin=s_begin,
+            s_pre=s_pre,
+            reserve_pre=reserve_pre,
+            expense=expense,
+            params=base,
+        )
+
+        time.append(step * base.dt)
+        s_pre_values.append(float(s_pre[0]))
+        s_target_values.append(float(s_target[0]))
+        s_after_values.append(float(s_after[0]))
+        reserve_pre_values.append(float(reserve_pre[0]))
+        reserve_after_values.append(float(reserve_after[0]))
+        guarantee_values.append(float(guarantee[0]))
+        expense_values.append(float(expense))
+
+        s_begin = s_after
+        s = s_after
+        reserve = reserve_after
+
+    return PathTrace(
+        time=np.asarray(time),
+        s_pre=np.asarray(s_pre_values),
+        s_target=np.asarray(s_target_values),
+        s_after=np.asarray(s_after_values),
+        reserve_pre=np.asarray(reserve_pre_values),
+        reserve_after=np.asarray(reserve_after_values),
+        guarantee_cashflow=np.asarray(guarantee_values),
+        expense=np.asarray(expense_values),
+    )

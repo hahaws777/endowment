@@ -105,3 +105,39 @@ def test_reserve_cap_is_binding():
 
     assert isclose(result.r_after, 15.0)
     assert result.capital_deposit > 0.0
+
+
+def test_no_preserve_capital_uses_reserve_for_spending_before_top_up():
+    result = apply_spending_rule(
+        s_begin=100.0,
+        s_pre=100.0,
+        r_pre=10.0,
+        expense=5.0,
+        fsp_rate=0.05,
+        reserve_cap_rate=0.15,
+        inflation_rate=0.02,
+        dt=1.0,
+        policy="no_preserve_capital",
+    )
+
+    assert isclose(result.reserve_used_for_top_up, 0.0)
+    assert isclose(result.disbursement, 5.0)
+    assert isclose(result.guarantee_cashflow, 0.0)
+
+
+def test_no_spend_underwater_halts_rule_spending():
+    result = apply_spending_rule(
+        s_begin=100.0,
+        s_pre=100.0,
+        r_pre=10.0,
+        expense=5.0,
+        fsp_rate=0.05,
+        reserve_cap_rate=0.15,
+        inflation_rate=0.02,
+        dt=1.0,
+        policy="no_spend_underwater",
+    )
+
+    assert isclose(result.disbursement, 0.0)
+    assert isclose(result.guarantee_cashflow, 5.0)
+    assert isclose(result.r_after, 10.0)
