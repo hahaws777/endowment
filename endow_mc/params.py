@@ -23,6 +23,7 @@ class ModelParams:
     dt: float = 1.0
     reserve_investment: str = "risk_free"
     spending_policy: str = "preserve_capital"
+    reserve_buffer_years: float = 0.0
     measure: str = "risk_neutral"
     inflation_rate: float = 0.02
     academic_inflation_rate: float = 0.02
@@ -30,8 +31,12 @@ class ModelParams:
     r: float = 0.04
     market_price_of_risk: float = 0.30
     jump_lambda: float = 0.0
+    jump_model: str = "lognormal"
     jump_mu: float = -0.90
     jump_gamma: float = 0.45
+    double_exp_p_up: float = 0.20
+    double_exp_eta_up: float = 5.00
+    double_exp_eta_down: float = 1.20
 
     @property
     def n_steps(self) -> int:
@@ -41,9 +46,19 @@ class ModelParams:
 
     @property
     def jump_kappa(self) -> float:
-        """Expected relative jump size E[eta - 1] for lognormal eta."""
+        """Expected relative jump size E[eta - 1]."""
 
-        return exp(self.jump_mu + 0.5 * self.jump_gamma**2) - 1.0
+        if self.jump_model == "lognormal":
+            return exp(self.jump_mu + 0.5 * self.jump_gamma**2) - 1.0
+        if self.jump_model == "double_exponential":
+            p = self.double_exp_p_up
+            q = 1.0 - p
+            return (
+                p * self.double_exp_eta_up / (self.double_exp_eta_up - 1.0)
+                + q * self.double_exp_eta_down / (self.double_exp_eta_down + 1.0)
+                - 1.0
+            )
+        raise ValueError("jump_model must be 'lognormal' or 'double_exponential'.")
 
     @property
     def path_drift(self) -> float:
@@ -73,3 +88,13 @@ class ModelParams:
             raise ValueError("measure must be 'risk_neutral' or 'real_world'.")
         if self.jump_lambda < 0.0:
             raise ValueError("jump_lambda must be non-negative.")
+        if self.jump_model not in {"lognormal", "double_exponential"}:
+            raise ValueError("jump_model must be 'lognormal' or 'double_exponential'.")
+        if not 0.0 <= self.double_exp_p_up <= 1.0:
+            raise ValueError("double_exp_p_up must be between 0 and 1.")
+        if self.double_exp_eta_up <= 1.0:
+            raise ValueError("double_exp_eta_up must be greater than 1 for finite E[exp(Y)].")
+        if self.double_exp_eta_down <= 0.0:
+            raise ValueError("double_exp_eta_down must be positive.")
+        if self.reserve_buffer_years < 0.0:
+            raise ValueError("reserve_buffer_years must be non-negative.")

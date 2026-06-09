@@ -37,8 +37,10 @@ S_next = S_current * exp((r - 0.5 * sigma^2) * dt + sigma * sqrt(dt) * Z)
 The resulting discounted guarantee losses are averaged across simulated paths.
 For the expected-value figures, paths use the real-world drift
 `xi = r + lambda_R * sigma` and the cash flows are still discounted at `r`.
-Jump-diffusion paths use the Merton jump adjustment
-`r - lambda * (E[eta - 1])`, with `eta` lognormally distributed.
+Jump-diffusion paths use the adjustment `r - lambda * (E[eta - 1])`. The
+paper-style Figure 5.5 case uses lognormal Merton jumps. An experimental Kou
+double-exponential jump variant is also available; its log jump is positive
+exponential with probability `p_up` and negative exponential otherwise.
 
 ## Run
 
@@ -53,6 +55,7 @@ Useful options:
 python run_reproduction.py --paths 25000 --s0 100 --sigma 0.10 --table
 python run_reproduction.py --paths 25000 --plot
 python run_reproduction.py --figure 5.2 --paths 25000
+python run_reproduction.py --paths 25000 --jump-lambda 0.1 --double-exp-jump
 python run_reproduction.py --figure all --paths 1000000
 pytest
 ```
@@ -68,6 +71,8 @@ The plot commands save figures under `figures/`.
   `figures/figure_5_4_pide.png`.
 - `--figure 5.5`: jump diffusion with `lambda = 0.10, mu = -0.90,
   gamma = 0.45`, plus base and `sigma = 0.2811` comparisons.
+- `--figure 5.5-dej`: Figure 5.5 plus a double-exponential jump variant with
+  `p_up = 0.20`, `eta_up = 5.00`, and `eta_down = 1.20`.
 - `--figure 5.6`: no spending when the endowment is underwater.
 - `--figure 5.7`: initial reserve allocations of `0%`, `10%`, and `20%`.
 - `--figure 5.8`: one sample path with `S0 = 200`.
@@ -77,6 +82,22 @@ The plot commands save figures under `figures/`.
 
 The default is intentionally high precision (`1,000,000` paths). Use
 `--paths 25000` while developing or checking that the pipeline works.
+
+## Standalone experiments
+
+These scripts generate presentation-ready figures, CSV results, and short
+Markdown summaries for the current extension experiments:
+
+```bash
+python run_double_exponential_experiment.py --paths 100000 --sweep-paths 50000
+python run_reserve_buffer_experiment.py --paths 100000
+python run_reserve_parameter_plane.py --paths 100000
+```
+
+- `run_double_exponential_experiment.py` writes to `figures/double_exponential/`.
+- `run_reserve_buffer_experiment.py` writes to `figures/reserve_buffer/`.
+- `run_reserve_parameter_plane.py` sweeps reserve cap by initial capital and
+  writes to `figures/reserve_cap_initial_value/`.
 
 ## Validation targets
 

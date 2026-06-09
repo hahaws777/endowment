@@ -194,6 +194,45 @@ def generate_figure_5_5_mc(
     return _finish_value_plot(output, "Figure 5.5: Jump Diffusion")
 
 
+def generate_figure_5_5_dej_mc(
+    *,
+    output_path: str | Path = "figures/figure_5_5_double_exponential_mc.png",
+    paths: int = 1_000_000,
+    seed: int = 12345,
+) -> Path:
+    """Jump-diffusion comparison with a Kou double-exponential jump variant."""
+
+    import matplotlib.pyplot as plt
+
+    output = _prepare_output(output_path)
+    plt.figure(figsize=(8.5, 5.5))
+    cases = [
+        ("Base case", ModelParams(sigma=0.10)),
+        ("Merton lognormal jump", ModelParams(sigma=0.10, jump_lambda=0.10)),
+        (
+            "Double-exp jump",
+            ModelParams(
+                sigma=0.10,
+                jump_lambda=0.10,
+                jump_model="double_exponential",
+                double_exp_p_up=0.20,
+                double_exp_eta_up=5.00,
+                double_exp_eta_down=1.20,
+            ),
+        ),
+        ("sigma = 0.2811", ModelParams(sigma=0.2811)),
+    ]
+    for label, params in cases:
+        values = _value_grid(
+            s0_grid=S0_GRID,
+            paths=paths,
+            seed=seed,
+            params_factory=lambda _s0, params=params: params,
+        )
+        plt.plot(S0_GRID, values, linewidth=1.8, label=label)
+    return _finish_value_plot(output, "Figure 5.5 Variant: Double-Exponential Jumps")
+
+
 def generate_figure_5_6_mc(
     *,
     output_path: str | Path = "figures/figure_5_6_mc.png",
@@ -336,6 +375,7 @@ FIGURE_GENERATORS = {
     "5.3": generate_figure_5_3_mc,
     "5.4": generate_figure_5_4_pide,
     "5.5": generate_figure_5_5_mc,
+    "5.5-dej": generate_figure_5_5_dej_mc,
     "5.6": generate_figure_5_6_mc,
     "5.7": generate_figure_5_7_mc,
     "5.8": generate_figure_5_8_mc,

@@ -26,6 +26,32 @@ def test_jump_lambda_zero_reduces_to_deterministic_gbm_when_sigma_zero():
     assert all(isclose(value, exp(params.r * params.dt)) for value in multipliers)
 
 
+def test_double_exponential_jump_kappa_matches_closed_form():
+    params = ModelParams(
+        jump_model="double_exponential",
+        double_exp_p_up=0.20,
+        double_exp_eta_up=5.00,
+        double_exp_eta_down=1.20,
+    )
+
+    expected = 0.20 * 5.00 / 4.00 + 0.80 * 1.20 / 2.20 - 1.0
+
+    assert isclose(params.jump_kappa, expected)
+
+
+def test_double_exponential_jump_model_runs_with_jumps():
+    params = ModelParams(
+        sigma=0.10,
+        jump_lambda=0.10,
+        jump_model="double_exponential",
+    )
+
+    result = simulate_guarantee_value(s0=100.0, paths=2_000, params=params, seed=41)
+
+    assert result.liability_pv > 0.0
+    assert result.standard_deviation > 0.0
+
+
 def test_risky_reserve_changes_value_with_same_seed():
     risk_free = simulate_guarantee_value(
         s0=150.0,
@@ -82,6 +108,23 @@ def test_no_preserve_policy_moves_high_capital_value_toward_zero():
     )
 
     assert not_preserving.guarantee_value >= preserving.guarantee_value
+
+
+def test_reserve_buffer_changes_preserving_value():
+    no_buffer = simulate_guarantee_value(
+        s0=150.0,
+        paths=5_000,
+        params=ModelParams(spending_policy="preserve_capital", reserve_buffer_years=0.0),
+        seed=51,
+    )
+    one_year_buffer = simulate_guarantee_value(
+        s0=150.0,
+        paths=5_000,
+        params=ModelParams(spending_policy="preserve_capital", reserve_buffer_years=1.0),
+        seed=51,
+    )
+
+    assert abs(no_buffer.guarantee_value - one_year_buffer.guarantee_value) > 1e-6
 
 
 def test_risk_free_b_value_matches_sigma_zero_from_inception():

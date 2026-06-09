@@ -69,10 +69,27 @@ def _asset_return_multipliers(
         counts = rng.poisson(params.jump_lambda * params.dt, size=n)
         has_jump = counts > 0
         if np.any(has_jump):
-            jump_log = (
-                counts[has_jump] * params.jump_mu
-                + np.sqrt(counts[has_jump]) * params.jump_gamma * rng.standard_normal(np.sum(has_jump))
-            )
+            active_counts = counts[has_jump]
+            if params.jump_model == "lognormal":
+                jump_log = (
+                    active_counts * params.jump_mu
+                    + np.sqrt(active_counts) * params.jump_gamma * rng.standard_normal(np.sum(has_jump))
+                )
+            else:
+                jump_log = np.empty(np.sum(has_jump), dtype=np.float64)
+                for jump_count in np.unique(active_counts):
+                    rows = active_counts == jump_count
+                    shape = (np.sum(rows), int(jump_count))
+                    up_jump = rng.random(shape) < params.double_exp_p_up
+                    upward = rng.exponential(
+                        scale=1.0 / params.double_exp_eta_up,
+                        size=shape,
+                    )
+                    downward = rng.exponential(
+                        scale=1.0 / params.double_exp_eta_down,
+                        size=shape,
+                    )
+                    jump_log[rows] = np.sum(np.where(up_jump, upward, -downward), axis=1)
             multipliers[has_jump] *= np.exp(jump_log)
     return multipliers
 
@@ -101,7 +118,9 @@ def _apply_spending_rule_vectorized(
 
     if params.spending_policy == "preserve_capital":
         shortfall = np.maximum(s_target - s_pre, 0.0)
-        top_up = np.minimum(shortfall, r_work)
+        reserve_buffer = params.reserve_buffer_years * expense
+        available_for_top_up = np.maximum(r_work - reserve_buffer, 0.0)
+        top_up = np.minimum(shortfall, available_for_top_up)
         s_work = s_work + top_up
         r_work = r_work - top_up
 

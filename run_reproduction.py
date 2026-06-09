@@ -38,6 +38,12 @@ def main() -> None:
     parser.add_argument("--s0", type=float, default=100.0)
     parser.add_argument("--sigma", type=float, default=0.10)
     parser.add_argument("--seed", type=int, default=12345)
+    parser.add_argument("--jump-lambda", type=float, default=0.0)
+    parser.add_argument(
+        "--double-exp-jump",
+        action="store_true",
+        help="Use the double-exponential jump variant instead of lognormal jumps.",
+    )
     parser.add_argument("--plot", action="store_true", help="Generate figures/figure_5_1_mc.png")
     parser.add_argument(
         "--figure",
@@ -51,7 +57,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    params = ModelParams(sigma=args.sigma)
+    params = ModelParams(
+        sigma=args.sigma,
+        jump_lambda=args.jump_lambda,
+        jump_model="double_exponential" if args.double_exp_jump else "lognormal",
+    )
     result = simulate_guarantee_value(
         s0=args.s0,
         paths=args.paths,
