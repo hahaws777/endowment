@@ -23,10 +23,15 @@ class ModelParams:
     dt: float = 1.0
     reserve_investment: str = "risk_free"
     spending_policy: str = "preserve_capital"
+    spending_mode: str = "fixed"
     reserve_buffer_years: float = 0.0
     measure: str = "risk_neutral"
     inflation_rate: float = 0.02
     academic_inflation_rate: float = 0.02
+    yale_rho: float = 0.80
+    yale_spending_rate: float = 0.0525
+    yale_lower_collar: float | None = 0.04
+    yale_upper_collar: float | None = 0.065
     sigma: float = 0.10
     r: float = 0.04
     market_price_of_risk: float = 0.30
@@ -84,6 +89,22 @@ class ModelParams:
                 "spending_policy must be 'preserve_capital', "
                 "'no_preserve_capital', or 'no_spend_underwater'."
             )
+        if self.spending_mode not in {"fixed", "yale_smoothing"}:
+            raise ValueError("spending_mode must be 'fixed' or 'yale_smoothing'.")
+        if not 0.0 <= self.yale_rho <= 1.0:
+            raise ValueError("yale_rho must be between 0 and 1.")
+        if self.yale_spending_rate < 0.0:
+            raise ValueError("yale_spending_rate must be non-negative.")
+        if self.yale_lower_collar is not None and self.yale_lower_collar < 0.0:
+            raise ValueError("yale_lower_collar must be non-negative or None.")
+        if self.yale_upper_collar is not None and self.yale_upper_collar < 0.0:
+            raise ValueError("yale_upper_collar must be non-negative or None.")
+        if (
+            self.yale_lower_collar is not None
+            and self.yale_upper_collar is not None
+            and self.yale_lower_collar > self.yale_upper_collar
+        ):
+            raise ValueError("yale_lower_collar cannot exceed yale_upper_collar.")
         if self.measure not in {"risk_neutral", "real_world"}:
             raise ValueError("measure must be 'risk_neutral' or 'real_world'.")
         if self.jump_lambda < 0.0:

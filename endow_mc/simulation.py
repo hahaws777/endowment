@@ -22,6 +22,26 @@ class SimulationResult:
     terminal_capital_mean: float | None = None
     terminal_capital_std: float | None = None
     terminal_capitals: np.ndarray | None = None
+    probability_shortfall: float | None = None
+    expected_total_shortfall: float | None = None
+    total_shortfall_cvar_95: float | None = None
+    terminal_reserve_mean: float | None = None
+    terminal_reserve_std: float | None = None
+    average_annual_spending: float | None = None
+    annual_spending_std: float | None = None
+
+
+@dataclass(frozen=True)
+class PolicySimulationPaths:
+    """Path-level outputs needed for policy guarantee summaries."""
+
+    discounted_losses: np.ndarray
+    total_shortfalls: np.ndarray
+    terminal_capitals: np.ndarray
+    terminal_reserves: np.ndarray
+    spending_sum: float
+    spending_sumsq: float
+    spending_count: int
 
 
 @dataclass(frozen=True)
@@ -43,6 +63,32 @@ def _annual_expense(params: ModelParams, step: int) -> float:
 
     t_i = step * params.dt
     return params.e0_rate * np.exp(params.academic_inflation_rate * t_i) * params.dt
+
+
+def compute_promised_spending(
+    *,
+    params: ModelParams,
+    step: int,
+    prior_spending: float | np.ndarray,
+    prior_capital: float | np.ndarray,
+) -> float | np.ndarray:
+    """Compute fixed or Yale-style promised spending for one annual step."""
+
+    if params.spending_mode == "fixed":
+        fixed = _annual_expense(params, step)
+        if isinstance(prior_capital, np.ndarray):
+            return np.full_like(prior_capital, fixed, dtype=np.float64)
+        return fixed
+
+    raw = (
+        params.yale_rho * prior_spending
+        + (1.0 - params.yale_rho) * params.yale_spending_rate * prior_capital
+    )
+    if params.yale_lower_collar is not None:
+        raw = np.maximum(params.yale_lower_collar * prior_capital, raw)
+    if params.yale_upper_collar is not None:
+        raw = np.minimum(params.yale_upper_collar * prior_capital, raw)
+    return raw
 
 
 def _replace_params(params: ModelParams, **overrides) -> ModelParams:
@@ -176,7 +222,7 @@ def simulate_losses(
     return losses
 
 
-def simulate_loss_and_terminal_capital(
+def simulate_endowment_policy(
     *,
     s0: float,
     paths: int,
@@ -185,8 +231,8 @@ def simulate_loss_and_terminal_capital(
     initial_reserve_fraction: float = 0.0,
     seed: int | None = 12345,
     batch_size: int | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Simulate present-value guarantee losses and terminal capital."""
+) -> PolicySimulationPaths:
+    """Simulate endowment capital, reserve, spending, and guarantee shortfalls."""
 
     if paths <= 0:
         raise ValueError("paths must be positive.")
@@ -203,7 +249,12 @@ def simulate_loss_and_terminal_capital(
     batch_size = batch_size or min(paths, 100_000)
     rng = np.random.default_rng(seed)
     losses = np.empty(paths, dtype=np.float64)
+    total_shortfalls = np.empty(paths, dtype=np.float64)
     terminal_capitals = np.empty(paths, dtype=np.float64)
+    terminal_reserves = np.empty(paths, dtype=np.float64)
+    spending_sum = 0.0
+    spending_sumsq = 0.0
+    spending_count = 0
     reserve_growth = np.exp(base.r * base.dt)
 
     out = 0
@@ -215,6 +266,8 @@ def simulate_loss_and_terminal_capital(
         s = np.full(n, capital0, dtype=np.float64)
         reserve = np.full(n, reserve0, dtype=np.float64)
         pv_loss = np.zeros(n, dtype=np.float64)
+        total_shortfall = np.zeros(n, dtype=np.float64)
+        prior_spending = np.full(n, base.e0_rate, dtype=np.float64)
 
         for step in range(1, base.n_steps + 1):
             t_i = step * base.dt
@@ -225,7 +278,15 @@ def simulate_loss_and_terminal_capital(
                 reserve_pre = reserve * risky_multiplier
             else:
                 reserve_pre = reserve * reserve_growth
-            expense = _annual_expense(base, step)
+            expense = compute_promised_spending(
+                params=base,
+                step=step,
+                prior_spending=prior_spending,
+                prior_capital=s_begin,
+            )
+            spending_sum += float(np.sum(expense))
+            spending_sumsq += float(np.sum(expense * expense))
+            spending_count += n
 
             s_work, r_work, guarantee_cashflow = _apply_spending_rule_vectorized(
                 s_begin=s_begin,
@@ -236,15 +297,51 @@ def simulate_loss_and_terminal_capital(
             )
 
             pv_loss += np.exp(-base.r * t_i) * guarantee_cashflow
+            total_shortfall += guarantee_cashflow
+            prior_spending = expense
             s_begin = s_work
             s = s_work
             reserve = r_work
 
         losses[out : out + n] = pv_loss
+        total_shortfalls[out : out + n] = total_shortfall
         terminal_capitals[out : out + n] = s
+        terminal_reserves[out : out + n] = reserve
         out += n
 
-    return losses, terminal_capitals
+    return PolicySimulationPaths(
+        discounted_losses=losses,
+        total_shortfalls=total_shortfalls,
+        terminal_capitals=terminal_capitals,
+        terminal_reserves=terminal_reserves,
+        spending_sum=spending_sum,
+        spending_sumsq=spending_sumsq,
+        spending_count=spending_count,
+    )
+
+
+def simulate_loss_and_terminal_capital(
+    *,
+    s0: float,
+    paths: int,
+    params: ModelParams | None = None,
+    sigma: float | None = None,
+    initial_reserve_fraction: float = 0.0,
+    seed: int | None = 12345,
+    batch_size: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Simulate present-value guarantee losses and terminal capital."""
+
+    policy_paths = simulate_endowment_policy(
+        s0=s0,
+        paths=paths,
+        params=params,
+        sigma=sigma,
+        initial_reserve_fraction=initial_reserve_fraction,
+        seed=seed,
+        batch_size=batch_size,
+    )
+    return policy_paths.discounted_losses, policy_paths.terminal_capitals
 
 
 def summarize_losses(
@@ -277,6 +374,47 @@ def summarize_losses(
     )
 
 
+def summarize_guarantee_metrics(policy_paths: PolicySimulationPaths) -> SimulationResult:
+    """Summarize path-level policy outputs into guarantee metrics."""
+
+    discounted_losses = policy_paths.discounted_losses
+    total_shortfalls = policy_paths.total_shortfalls
+    terminal_capitals = policy_paths.terminal_capitals
+    terminal_reserves = policy_paths.terminal_reserves
+    liability_pv = float(np.mean(discounted_losses))
+    standard_deviation = float(np.std(discounted_losses, ddof=1)) if discounted_losses.size > 1 else 0.0
+    standard_error = standard_deviation / float(np.sqrt(discounted_losses.size))
+    pv_threshold = float(np.quantile(discounted_losses, 0.95))
+    total_threshold = float(np.quantile(total_shortfalls, 0.95))
+    spending_mean = policy_paths.spending_sum / policy_paths.spending_count
+    spending_variance = max(
+        policy_paths.spending_sumsq / policy_paths.spending_count - spending_mean**2,
+        0.0,
+    )
+    return SimulationResult(
+        guarantee_value=-liability_pv,
+        liability_pv=liability_pv,
+        standard_error=standard_error,
+        standard_deviation=standard_deviation,
+        cvar_95=float(np.mean(discounted_losses[discounted_losses >= pv_threshold])),
+        losses=discounted_losses,
+        terminal_capital_mean=float(np.mean(terminal_capitals)),
+        terminal_capital_std=(
+            float(np.std(terminal_capitals, ddof=1)) if terminal_capitals.size > 1 else 0.0
+        ),
+        terminal_capitals=terminal_capitals,
+        probability_shortfall=float(np.mean(total_shortfalls > 0.0)),
+        expected_total_shortfall=float(np.mean(total_shortfalls)),
+        total_shortfall_cvar_95=float(np.mean(total_shortfalls[total_shortfalls >= total_threshold])),
+        terminal_reserve_mean=float(np.mean(terminal_reserves)),
+        terminal_reserve_std=(
+            float(np.std(terminal_reserves, ddof=1)) if terminal_reserves.size > 1 else 0.0
+        ),
+        average_annual_spending=float(spending_mean),
+        annual_spending_std=float(np.sqrt(spending_variance)),
+    )
+
+
 def simulate_guarantee_value(
     *,
     s0: float,
@@ -289,7 +427,7 @@ def simulate_guarantee_value(
 ) -> SimulationResult:
     """Run Monte Carlo and return valuation summary statistics."""
 
-    losses, terminal_capitals = simulate_loss_and_terminal_capital(
+    policy_paths = simulate_endowment_policy(
         s0=s0,
         paths=paths,
         params=params,
@@ -298,7 +436,7 @@ def simulate_guarantee_value(
         seed=seed,
         batch_size=batch_size,
     )
-    return summarize_losses(losses, terminal_capitals)
+    return summarize_guarantee_metrics(policy_paths)
 
 
 def simulate_path_trace(
@@ -316,6 +454,7 @@ def simulate_path_trace(
     s_begin = np.array([s0], dtype=np.float64)
     s = np.array([s0], dtype=np.float64)
     reserve = np.array([base.r0], dtype=np.float64)
+    prior_spending = np.array([base.e0_rate], dtype=np.float64)
 
     time = []
     s_pre_values = []
@@ -333,7 +472,12 @@ def simulate_path_trace(
             reserve_pre = reserve * risky_multiplier
         else:
             reserve_pre = reserve * reserve_growth
-        expense = _annual_expense(base, step)
+        expense = compute_promised_spending(
+            params=base,
+            step=step,
+            prior_spending=prior_spending,
+            prior_capital=s_begin,
+        )
         s_target = s_begin * np.exp(base.inflation_rate * base.dt)
         s_after, reserve_after, guarantee = _apply_spending_rule_vectorized(
             s_begin=s_begin,
@@ -350,11 +494,12 @@ def simulate_path_trace(
         reserve_pre_values.append(float(reserve_pre[0]))
         reserve_after_values.append(float(reserve_after[0]))
         guarantee_values.append(float(guarantee[0]))
-        expense_values.append(float(expense))
+        expense_values.append(float(expense[0]))
 
         s_begin = s_after
         s = s_after
         reserve = reserve_after
+        prior_spending = expense
 
     return PathTrace(
         time=np.asarray(time),

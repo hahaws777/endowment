@@ -92,12 +92,16 @@ Markdown summaries for the current extension experiments:
 python run_double_exponential_experiment.py --paths 100000 --sweep-paths 50000
 python run_reserve_buffer_experiment.py --paths 100000
 python run_reserve_parameter_plane.py --paths 100000
+python run_yale_spending_experiment.py --paths 100000
 ```
 
 - `run_double_exponential_experiment.py` writes to `figures/double_exponential/`.
 - `run_reserve_buffer_experiment.py` writes to `figures/reserve_buffer/`.
 - `run_reserve_parameter_plane.py` sweeps reserve cap by initial capital and
   writes to `figures/reserve_cap_initial_value/`.
+- `run_yale_spending_experiment.py` compares the fixed promised expense rule
+  against a Yale-style smoothed spending rule and writes to
+  `figures/yale_spending/`.
 
 ## Validation targets
 
