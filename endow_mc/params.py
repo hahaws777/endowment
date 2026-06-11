@@ -24,6 +24,11 @@ class ModelParams:
     reserve_investment: str = "risk_free"
     spending_policy: str = "preserve_capital"
     spending_mode: str = "fixed"
+    percent_spending_rate: float = 0.05
+    hybrid_floor_rate: float = 0.03
+    reserve_threshold: float = 0.15
+    high_spend_rate: float = 0.06
+    low_spend_rate: float = 0.03
     reserve_buffer_years: float = 0.0
     measure: str = "risk_neutral"
     inflation_rate: float = 0.02
@@ -89,8 +94,17 @@ class ModelParams:
                 "spending_policy must be 'preserve_capital', "
                 "'no_preserve_capital', or 'no_spend_underwater'."
             )
-        if self.spending_mode not in {"fixed", "yale_smoothing"}:
-            raise ValueError("spending_mode must be 'fixed' or 'yale_smoothing'.")
+        if self.spending_mode not in {
+            "fixed",
+            "yale_smoothing",
+            "percent_of_capital",
+            "hybrid",
+            "reserve_dual",
+        }:
+            raise ValueError(
+                "spending_mode must be 'fixed', 'yale_smoothing', "
+                "'percent_of_capital', 'hybrid', or 'reserve_dual'."
+            )
         if not 0.0 <= self.yale_rho <= 1.0:
             raise ValueError("yale_rho must be between 0 and 1.")
         if self.yale_spending_rate < 0.0:
@@ -117,5 +131,15 @@ class ModelParams:
             raise ValueError("double_exp_eta_up must be greater than 1 for finite E[exp(Y)].")
         if self.double_exp_eta_down <= 0.0:
             raise ValueError("double_exp_eta_down must be positive.")
+        if self.percent_spending_rate < 0.0:
+            raise ValueError("percent_spending_rate must be non-negative.")
+        if self.hybrid_floor_rate < 0.0:
+            raise ValueError("hybrid_floor_rate must be non-negative.")
+        if not 0.0 <= self.reserve_threshold <= 1.0:
+            raise ValueError("reserve_threshold must be between 0 and 1.")
+        if self.high_spend_rate < 0.0:
+            raise ValueError("high_spend_rate must be non-negative.")
+        if self.low_spend_rate < 0.0:
+            raise ValueError("low_spend_rate must be non-negative.")
         if self.reserve_buffer_years < 0.0:
             raise ValueError("reserve_buffer_years must be non-negative.")

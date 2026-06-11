@@ -1,0 +1,6 @@
+policy,liability_pv,standard_error,cvar_95,average_spending
+fixed (baseline),38.9151,0.0846,65.7307,6.2095
+pct_of_capital (5%),27.7279,0.0453,42.8154,5.3660
+RL policy (REINFORCE),80.9981,0.0095,81.5985,0.1448
+PPO policy (NN),15.6015,0.0545,35.1528,5.5894
+DP optimal (grid),5.2912,0.0410,24.5057,0.0000

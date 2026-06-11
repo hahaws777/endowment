@@ -103,6 +103,38 @@ python run_yale_spending_experiment.py --paths 100000
   against a Yale-style smoothed spending rule and writes to
   `figures/yale_spending/`.
 
+
+### Pareto frontier: spending rules (`run_spending_pareto.py`)
+
+Sweeps five strategy families (fixed, Yale smoothing, percent-of-capital,
+hybrid floor+percent, and reserve-triggered dual-rate) across their parameter
+spaces and maps the full 3-D trade-off among expected total spending, expected
+terminal capital, and guarantee present value.
+
+```bash
+python run_spending_pareto.py --paths 50000
+```
+
+Output:
+
+- `figures/pareto/pareto_3d.png`: 3-D scatter of all strategies, Pareto
+  frontier highlighted.
+- `figures/pareto/spending_vs_guarantee.png`, `terminal_vs_guarantee.png`,
+  `spending_vs_terminal.png`: 2-D projections.
+- `figures/pareto/pareto_results.csv`: full results table.
+
+## Spending modes
+
+Five spending rules are available via `spending_mode` in `ModelParams`:
+
+| Mode               | Description                                                  | Key parameters                            |
+|--------------------|--------------------------------------------------------------|-------------------------------------------|
+| `fixed`            | Deterministic annuity with academic-inflation growth (paper) | `e0_rate`                                 |
+| `yale_smoothing`   | Smoothed spending with collars (Yale model)                  | `yale_spending_rate`, `yale_rho`          |
+| `percent_of_capital` | Constant fraction of beginning-of-period capital           | `percent_spending_rate`                   |
+| `hybrid`           | Floor (percentage of `S0`, grown at inflation) + percent     | `hybrid_floor_rate`, `percent_spending_rate` |
+| `reserve_dual`     | High rate when reserve above threshold, low rate otherwise   | `high_spend_rate`, `low_spend_rate`, `reserve_threshold` |
+
 ## Validation targets
 
 - With `S0 = 0`, the guarantee value equals the negative present value of the

@@ -71,8 +71,20 @@ def compute_promised_spending(
     step: int,
     prior_spending: float | np.ndarray,
     prior_capital: float | np.ndarray,
+    s0: float | None = None,
+    reserve_pre: float | np.ndarray | None = None,
 ) -> float | np.ndarray:
-    """Compute fixed or Yale-style promised spending for one annual step."""
+    """Compute promised spending for one annual step.
+
+    Supports five spending modes:
+      - ``fixed``: deterministic annuity with academic-inflation growth.
+      - ``yale_smoothing``: smoothed spending with collars.
+      - ``percent_of_capital``: constant fraction of beginning-of-period capital.
+      - ``hybrid``: floor (percent of s0, grown at inflation) plus percent-of-capital.
+      - ``reserve_dual``: high rate when reserve >= threshold * capital, else low rate.
+    """
+
+    import numpy as np
 
     if params.spending_mode == "fixed":
         fixed = _annual_expense(params, step)
@@ -80,6 +92,33 @@ def compute_promised_spending(
             return np.full_like(prior_capital, fixed, dtype=np.float64)
         return fixed
 
+    if params.spending_mode == "percent_of_capital":
+        return params.percent_spending_rate * prior_capital
+
+    if params.spending_mode == "hybrid":
+        _s0 = s0 if s0 is not None else 100.0
+        t_i = step * params.dt
+        floor = params.hybrid_floor_rate * _s0 * np.exp(params.inflation_rate * t_i)
+        variable = params.percent_spending_rate * prior_capital
+        if isinstance(prior_capital, np.ndarray):
+            floor_arr = np.full_like(prior_capital, floor, dtype=np.float64)
+            return np.maximum(floor_arr, variable)
+        return max(floor, variable)
+
+    if params.spending_mode == "reserve_dual":
+        _rp = reserve_pre
+        if _rp is None:
+            _rp = np.zeros_like(prior_capital) if isinstance(prior_capital, np.ndarray) else 0.0
+        if isinstance(prior_capital, np.ndarray):
+            _rp_arr = _rp if isinstance(_rp, np.ndarray) else np.full_like(prior_capital, _rp)
+            high = params.high_spend_rate * prior_capital
+            low = params.low_spend_rate * prior_capital
+            return np.where(_rp_arr >= params.reserve_threshold * prior_capital, high, low)
+        if _rp >= params.reserve_threshold * prior_capital:
+            return params.high_spend_rate * prior_capital
+        return params.low_spend_rate * prior_capital
+
+    # yale_smoothing
     raw = (
         params.yale_rho * prior_spending
         + (1.0 - params.yale_rho) * params.yale_spending_rate * prior_capital
@@ -283,6 +322,8 @@ def simulate_endowment_policy(
                 step=step,
                 prior_spending=prior_spending,
                 prior_capital=s_begin,
+                s0=s0,
+                reserve_pre=reserve_pre,
             )
             spending_sum += float(np.sum(expense))
             spending_sumsq += float(np.sum(expense * expense))
@@ -477,6 +518,8 @@ def simulate_path_trace(
             step=step,
             prior_spending=prior_spending,
             prior_capital=s_begin,
+            s0=s0,
+            reserve_pre=reserve_pre,
         )
         s_target = s_begin * np.exp(base.inflation_rate * base.dt)
         s_after, reserve_after, guarantee = _apply_spending_rule_vectorized(
